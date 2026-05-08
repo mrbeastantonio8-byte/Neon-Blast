@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Neon Blast Mobile</title>
+    <style>
+        :root { --bg: #0f172a; --grid: #1e293b; --accent: #38bdf8; --pink: #f472b6; }
+        * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+        
+        body { 
+            margin: 0; background: var(--bg); color: white; 
+            font-family: 'Segoe UI', sans-serif; 
+            display: flex; flex-direction: column; 
+            height: 100vh; width: 100vw;
+            overflow: hidden; touch-action: none;
+        }
+
+        #ui { 
+            display: flex; justify-content: center; gap: 10px;
+            padding: 15px; width: 100%;
+        }
+
+        .score-box { 
+            text-align: center; background: var(--grid); 
+            padding: 8px; border-radius: 12px; flex: 1; 
+            border: 1px solid #334155; max-width: 180px;
+        }
+        .score-box span { font-size: 11px; opacity: 0.7; font-weight: bold; }
+        .score-box b { font-size: 20px; color: var(--accent); display: block; }
+
+        #game-container {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            width: 100%;
+        }
+
+        canvas { 
+            background: var(--grid); 
+            border-radius: 15px; 
+            box-shadow: 0 10px 40px rgba(0,0,0,0.6);
+            touch-action: none;
+        }
+
+        .overlay { 
+            position: fixed; inset: 0; background: rgba(15,23,42,0.98); 
+            display: flex; flex-direction: column; justify-content: center; 
+            align-items: center; z-index: 100; text-align: center;
+        }
+        .btn { 
+            background: var(--accent); border: none; padding: 20px 60px; 
+            border-radius: 50px; font-weight: bold; font-size: 24px; color: #0f172a;
+            box-shadow: 0 0 25px rgba(56, 189, 248, 0.4); cursor: pointer;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui">
+        <div class="score-box"><span>PONTOS</span><b id="score">0</b></div>
+        <div class="score-box"><span>RECORDE</span><b id="best">0</b></div>
+    </div>
+
+    <div id="game-container">
+        <canvas id="game"></canvas>
+    </div>
+
+    <div id="menu" class="overlay">
+        <h1 style="color:var(--accent); font-size: 45px; text-shadow: 0 0 15px var(--accent); margin-bottom: 40px;">NEON BLAST</h1>
+        <button class="btn" onclick="start()">JOGAR</button>
+    </div>
+
+    <div id="game-over-ui" class="overlay" style="display: none;">
+        <h1 style="color:var(--pink); font-size: 40px;">SEM JOGADAS!</h1>
+        <p style="font-size: 22px; margin-bottom: 30px;">Fizeste <span id="final-score" style="color:var(--accent); font-weight:bold;">0</span> pontos</p>
+        <button class="btn" onclick="start()" style="background: var(--pink); color: white;">RECOMEÇAR</button>
+    </div>
+
+<script>
+const AudioEngine = {
+    ctx: null,
+    init() { if(!this.ctx) this.ctx = new (window.AudioContext || window.webkitAudioContext)(); },
+    play(type) {
+        this.init(); if (this.ctx.state === 'suspended') this.ctx.resume();
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.connect(gain); gain.connect(this.ctx.destination);
+        const now = this.ctx.currentTime;
+        if (type === 'pop') { osc.frequency.setValueAtTime(400, now); gain.gain.setValueAtTime(0.1, now); osc.start(); osc.stop(now + 0.1); }
+        else if (type === 'place') { osc.frequency.setValueAtTime(220, now); gain.gain.setValueAtTime(0.1, now); osc.start(); osc.stop(now + 0.1); }
+        else if (type === 'blast') { osc.frequency.setValueAtTime(120, now); gain.gain.setValueAtTime(0.2, now); osc.start(); osc.stop(now + 0.3); }
+    }
+};
+
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const scoreEl = document.getElementById('score');
+const bestEl = document.getElementById('best');
+
+const ROWS = 8, COLS = 8;
+let cellSize, score = 0, grid = [], hand = [], dragging = null, dragOffset = {x: 0, y: 0};
+let best = localStorage.getItem('neonBest') || 0;
+bestEl.innerText = best;
+
+const SHAPES = [
+    { s: [[1,1],[1,1]], c: '#f472b6' }, { s: [[1,1,1,1]], c: '#38bdf8' },    
+    { s: [[1,1,1],[0,1,0]], c: '#4ade80' }, { s: [[1,1,0],[0,1,1]], c: '#fbbf24' }, 
+    { s: [[1,1,1]], c: '#f87171' }, { s: [[1]], c: '#a78bfa' }
+];
+
+function resize() {
+    const container = document.getElementById('game-container');
+    const availableWidth = window.innerWidth * 0.95;
+    const availableHeight = container.clientHeight * 0.95;
+    
+    // O tabuleiro deve ser quadrado, mas o canvas tem espaço para a mão em baixo
+    const baseSize = Math.min(availableWidth, availableHeight * 0.7);
+    canvas.width = baseSize;
+    canvas.height = baseSize + (baseSize * 0.4); // 40% de espaço para as peças
+    cellSize = baseSize / COLS;
+}
+
+function createHand() {
+    hand = [];
+    const pieceAreaY = canvas.width + (canvas.height - canvas.width) / 2;
+    for(let i=0; i<3; i++) {
+        let shape = SHAPES[Math.floor(Math.random()*SHAPES.length)];
+        hand.push({
+            ...shape,
+            x: (canvas.width/3) * i + (canvas.width/6) - (shape.s[0].length * cellSize * 0.25),
+            y: canvas.width + 20,
+            origX: (canvas.width/3) * i + (canvas.width/6) - (shape.s[0].length * cellSize * 0.25),
+            origY: canvas.width + 20,
+            scale: 0.5, w: shape.s[0].length, h: shape.s.length
+        });
+    }
+    checkGameOver();
+}
+
+function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    
+    // Fundo da área das peças
+    ctx.fillStyle = "rgba(255,255,255,0.03)";
+    ctx.roundRect(5, canvas.width + 5, canvas.width - 10, (canvas.height - canvas.width) - 10, 15);
+    ctx.fill();
+
+    // Tabuleiro
+    for(let r=0; r<ROWS; r++) {
+        for(let c=0; c<COLS; c++) {
+            ctx.fillStyle = grid[r][c] || '#2d3748';
+            ctx.beginPath(); ctx.roundRect(c*cellSize+2, r*cellSize+2, cellSize-4, cellSize-4, 6); ctx.fill();
+        }
+    }
+
+    hand.forEach(p => { if(p !== dragging) drawPiece(p, p.x, p.y, p.scale); });
+    
+    if(dragging) {
+        let col = Math.round(dragging.x / cellSize), row = Math.round(dragging.y / cellSize);
+        if(canPlace(dragging.s, row, col)) {
+            ctx.globalAlpha = 0.2; drawPiece(dragging, col*cellSize, row*cellSize, 1.0); ctx.globalAlpha = 1.0;
+        }
+        drawPiece(dragging, dragging.x, dragging.y, 1.1); // Aumenta ligeiramente ao arrastar
+    }
+    requestAnimationFrame(draw);
+}
+
+function drawPiece(p, x, y, scale) {
+    ctx.fillStyle = p.c; const s = cellSize * scale;
+    p.s.forEach((row, ri) => row.forEach((v, ci) => {
+        if(v) { 
+            ctx.beginPath(); ctx.roundRect(x + ci*s, y + ri*s, s-2, s-2, 6); ctx.fill(); 
+            ctx.shadowBlur = 10; ctx.shadowColor = p.c;
+        }
+    }));
+    ctx.shadowBlur = 0;
+}
+
+canvas.addEventListener('touchstart', e => {
+    const rect = canvas.getBoundingClientRect();
+    const pos = { x: e.touches[0].clientX - rect.left, y: e.touches[0].clientY - rect.top };
+    for(let p of hand) {
+        if(pos.y > canvas.width) { // Só deteta toque na área de baixo
+            dragging = p; dragging.scale = 1.0;
+            dragOffset.x = (p.w * cellSize) / 2;
+            dragOffset.y = (p.h * cellSize) * 1.5; // Peça fica bem acima do dedo
+            AudioEngine.play('pop'); break;
+        }
+    }
+});
+
+canvas.addEventListener('touchmove', e => {
+    if(!dragging) return;
+    const rect = canvas.getBoundingClientRect();
+    dragging.x = e.touches[0].clientX - rect.left - dragOffset.x;
+    dragging.y = e.touches[0].clientY - rect.top - dragOffset.y;
+});
+
+canvas.addEventListener('touchend', () => {
+    if(!dragging) return;
+    const col = Math.round(dragging.x / cellSize), row = Math.round(dragging.y / cellSize);
+    if(canPlace(dragging.s, row, col)) {
+        placePiece(dragging.s, row, col, dragging.c);
+        AudioEngine.play('place');
+        hand = hand.filter(p => p !== dragging);
+        if(hand.length === 0) createHand();
+        checkLines();
+        checkGameOver();
+    }
+    if(dragging) { dragging.x = dragging.origX; dragging.y = dragging.origY; dragging.scale = 0.5; }
+    dragging = null;
+});
+
+function canPlace(shape, r, c) {
+    for(let i=0; i<shape.length; i++) {
+        for(let j=0; j<shape[i].length; j++) {
+            if(shape[i][j]) {
+                if(r+i < 0 || r+i >= ROWS || c+j < 0 || c+j >= COLS || grid[r+i][c+j]) return false;
+            }
+        }
+    }
+    return true;
+}
+
+function placePiece(shape, r, c, color) {
+    shape.forEach((row, i) => row.forEach((v, j) => { if(v) grid[r+i][c+j] = color; }));
+    score += 10; scoreEl.innerText = score;
+}
+
+function checkLines() {
+    let rToClear = [], cToClear = [];
+    for(let i=0; i<8; i++) {
+        if(grid[i].every(v => v !== 0)) rToClear.push(i);
+        let col = []; for(let r=0; r<8; r++) col.push(grid[r][i]);
+        if(col.every(v => v !== 0)) cToClear.push(i);
+    }
+    if(rToClear.length || cToClear.length) {
+        AudioEngine.play('blast');
+        rToClear.forEach(r => grid[r] = Array(8).fill(0));
+        cToClear.forEach(c => grid.forEach(row => row[c] = 0));
+        score += (rToClear.length + cToClear.length) * 100;
+        scoreEl.innerText = score;
+        if(score > best) { best = score; localStorage.setItem('neonBest', best); bestEl.innerText = best; }
+    }
+}
+
+function checkGameOver() {
+    let possible = false;
+    for (let p of hand) {
+        for (let r = 0; r <= ROWS - p.h; r++) {
+            for (let c = 0; c <= COLS - p.w; c++) {
+                if (canPlace(p.s, r, c)) { possible = true; break; }
+            }
+            if (possible) break;
+        }
+        if (possible) break;
+    }
+    if (!possible && hand.length > 0) {
+        document.getElementById('final-score').innerText = score;
+        document.getElementById('game-over-ui').style.display = 'flex';
+    }
+}
+
+function start() {
+    AudioEngine.init();
+    document.getElementById('menu').style.display = 'none';
+    document.getElementById('game-over-ui').style.display = 'none';
+    grid = Array(8).fill().map(() => Array(8).fill(0));
+    score = 0; scoreEl.innerText = 0;
+    resize(); createHand(); draw();
+}
+
+window.addEventListener('resize', resize);
+</script>
+</body>
+</html>
